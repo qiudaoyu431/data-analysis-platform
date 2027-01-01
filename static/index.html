@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>智能数据分析与自动化报表平台</title>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f3f6fb;color:#1f2937}
+header{background:#1f4e79;color:#fff;padding:16px 24px}header h1{margin:0;font-size:20px}
+header p{margin:4px 0 0;opacity:.85;font-size:13px}
+main{max-width:1180px;margin:20px auto;padding:0 16px;display:grid;gap:16px}
+.card{background:#fff;border-radius:10px;padding:18px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.card h2{margin:0 0 12px;font-size:16px;color:#1f4e79}
+button{background:#1f4e79;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer;font-size:14px}
+button.ghost{background:#e8eef6;color:#1f4e79}button:disabled{opacity:.5}
+input,select{padding:8px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px}
+th{background:#1f4e79;color:#fff;padding:6px 8px;text-align:left}
+td{border-bottom:1px solid #e5e7eb;padding:6px 8px}
+.kpi{display:flex;gap:12px;flex-wrap:wrap}.kpi div{background:#eef4fb;border-radius:8px;padding:10px 16px}
+.kpi b{font-size:20px;color:#1f4e79;display:block}.kpi span{font-size:12px;color:#64748b}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:800px){.grid2{grid-template-columns:1fr}}
+.answer{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px;margin-top:10px}
+.muted{color:#64748b;font-size:13px}canvas{width:100%;height:220px}
+a.dl{color:#1f4e79;font-weight:600}
+</style>
+</head>
+<body>
+<div id="app">
+<header><h1>智能数据分析与自动化报表生成平台</h1>
+<p>数据源接入 → 清洗流水线 → 探索/趋势/异常/分群/预测 → 自然语言问数 → Excel/HTML 报表</p></header>
+<main>
+  <section class="card"><h2>1. 数据源接入</h2>
+    <div class="row">
+      <button v-for="s in samples" :key="s.key" @click="loadSample(s.key)">载入{{ s.name }}</button>
+      <input type="file" accept=".csv,.xlsx,.xls" @change="upload">
+      <span class="muted" v-if="ds">当前数据集：{{ ds.name }}（{{ ds.rows }} 行）</span>
+    </div>
+    <div v-if="ds" style="margin-top:14px">
+      <div class="kpi">
+        <div><b>{{ ds.clean_report.before.rows }}</b><span>清洗前行数</span></div>
+        <div><b>{{ ds.clean_report.after.rows }}</b><span>清洗后行数</span></div>
+        <div><b>{{ ds.clean_report.before.missing_cells }}</b><span>缺失单元格(前)</span></div>
+        <div><b>{{ ds.clean_report.before.duplicate_rows }}</b><span>重复行(前)</span></div>
+      </div>
+      <p class="muted">清洗步骤：</p>
+      <ul class="muted"><li v-for="s in ds.clean_report.steps" :key="s">{{ s }}</li></ul>
+    </div>
+  </section>
+
+  <section class="card" v-if="ds"><h2>2. 自然语言问数</h2>
+    <div class="row">
+      <input v-model="question" style="flex:1;min-width:260px"
+             placeholder="例：各品类的销售额是多少 / 销售额最高的3个地区 / 2026年每个月的订单量"
+             @keyup.enter="ask">
+      <button @click="ask">提问</button>
+    </div>
+    <div class="answer" v-if="askResult">
+      {{ askResult.answer }}
+      <span class="muted">（解析：指标={{ askResult.parsed.metric }}/{{ askResult.parsed.agg }}
+      <template v-if="askResult.parsed.dimension">，维度={{ askResult.parsed.dimension }}</template>
+      <template v-if="askResult.parsed.year">，年份={{ askResult.parsed.year }}</template>）</span>
+      <table v-if="askResult.rows"><tr><th>分组</th><th>值</th></tr>
+        <tr v-for="r in askResult.rows" :key="r.key"><td>{{ r.key }}</td><td>{{ fmt(r.value) }}</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <div class="grid2" v-if="ds">
+    <section class="card"><h2>3. 月度趋势（同比/环比）</h2>
+      <button class="ghost" @click="loadTrend">加载趋势</button>
+      <canvas ref="trendCanvas" v-show="trend"></canvas>
+      <table v-if="trend"><tr><th>月份</th><th>值</th><th>环比%</th><th>同比%</th></tr>
+        <tr v-for="m in trend.monthly.slice(-8)" :key="m.month">
+          <td>{{ m.month }}</td><td>{{ fmt(m.value) }}</td>
+          <td>{{ m.mom_pct ?? '—' }}</td><td>{{ m.yoy_pct ?? '—' }}</td></tr>
+      </table>
+    </section>
+    <section class="card"><h2>4. 销量预测（留出集评估）</h2>
+      <button class="ghost" @click="loadForecast">加载预测</button>
+      <div v-if="forecast">
+        <p class="muted">留出 {{ forecast.holdout_months.join('、') }} 真实评估：
+          线性回归 MAE={{ fmt(forecast.evaluation.linear_regression.mae) }}
+          (MAPE {{ forecast.evaluation.linear_regression.mape_pct }}%)；
+          移动平均 MAE={{ fmt(forecast.evaluation.moving_average_3.mae) }}
+          (MAPE {{ forecast.evaluation.moving_average_3.mape_pct }}%)</p>
+        <table><tr><th>预测月份</th><th>预测值</th></tr>
+          <tr v-for="f in forecast.forecast" :key="f.month"><td>{{ f.month }}</td><td>{{ fmt(f.value) }}</td></tr>
+        </table>
+      </div>
+    </section>
+    <section class="card"><h2>5. 异常检测</h2>
+      <div class="row">
+        <select v-model="anomCol"><option v-for="c in numericCols" :key="c">{{ c }}</option></select>
+        <select v-model="anomMethod">
+          <option value="iqr">IQR</option><option value="zscore">Z-score</option>
+          <option value="isolation_forest">孤立森林</option>
+        </select>
+        <button class="ghost" @click="loadAnomalies">检测</button>
+      </div>
+      <p v-if="anomalies" class="muted">{{ anomalies.column }} 共 {{ anomalies.total }} 条，
+        异常 {{ anomalies.anomaly_count }} 条（{{ anomalies.anomaly_rate }}%），方法 {{ anomalies.method }}</p>
+    </section>
+    <section class="card"><h2>6. 用户分群（KMeans）</h2>
+      <button class="ghost" @click="loadSegments">自动选 k 分群</button>
+      <div v-if="segments">
+        <p class="muted">k={{ segments.k }}，轮廓系数 {{ segments.silhouette }}
+          （各 k：{{ JSON.stringify(segments.silhouette_by_k) }}）</p>
+        <table><tr><th>簇</th><th>人数</th><th>占比%</th><th v-for="f in segments.features" :key="f">{{ f }}</th></tr>
+          <tr v-for="p in segments.profiles" :key="p.cluster">
+            <td>{{ p.cluster }}</td><td>{{ p.size }}</td><td>{{ p.share_pct }}</td>
+            <td v-for="f in segments.features" :key="f">{{ fmt(p.means[f]) }}</td></tr>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" v-if="ds"><h2>7. 描述统计与相关性</h2>
+    <button class="ghost" @click="loadDescribe">加载</button>
+    <div v-if="desc">
+      <table><tr><th>列</th><th>均值</th><th>标准差</th><th>最小</th><th>中位数</th><th>最大</th></tr>
+        <tr v-for="s in desc.numeric_stats" :key="s.column">
+          <td>{{ s.column }}</td><td>{{ fmt(s.mean) }}</td><td>{{ fmt(s.std) }}</td>
+          <td>{{ fmt(s.min) }}</td><td>{{ fmt(s.median) }}</td><td>{{ fmt(s.max) }}</td></tr>
+      </table>
+      <p class="muted">强相关：<span v-for="c in desc.correlations.slice(0,5)" :key="c.a+c.b">
+        {{ c.a }}~{{ c.b }} r={{ c.r }}；</span></p>
+    </div>
+  </section>
+
+  <section class="card" v-if="ds"><h2>8. 报表导出</h2>
+    <div class="row">
+      <a class="dl" :href="`/api/datasets/${ds.id}/report.xlsx`">下载 Excel 报表（多 Sheet）</a>
+      <a class="dl" :href="`/api/datasets/${ds.id}/report.html`" target="_blank">打开 HTML 报表</a>
+    </div>
+  </section>
+  <p class="muted" v-if="error" style="color:#b91c1c">{{ error }}</p>
+</main>
+</div>
+<script src="/static/vendor/vue.global.prod.js"></script>
+<script>
+const { createApp } = Vue;
+createApp({
+  data: () => ({ samples: [], ds: null, question: '各品类的销售额是多少', askResult: null,
+    trend: null, forecast: null, desc: null, segments: null, anomalies: null,
+    anomCol: '', anomMethod: 'iqr', error: '' }),
+  computed: {
+    numericCols() {
+      return this.ds ? this.ds.clean_report.after.columns
+        .filter(c => /int|float/.test(c.dtype)).map(c => c.name) : [];
+    }
+  },
+  methods: {
+    fmt(v) { return Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }); },
+    async api(url, opt) {
+      const r = await fetch(url, opt);
+      if (!r.ok) { this.error = (await r.json()).detail || r.status; throw new Error(this.error); }
+      this.error = ''; return r.json();
+    },
+    setDs(ds) { this.ds = ds; this.trend = this.forecast = this.desc = null;
+      this.segments = this.anomalies = this.askResult = null;
+      this.anomCol = this.numericCols[0] || ''; },
+    async loadSample(key) { this.setDs(await this.api(`/api/datasets/sample/${key}`, { method: 'POST' })); },
+    async upload(e) {
+      const f = e.target.files[0]; if (!f) return;
+      const fd = new FormData(); fd.append('file', f);
+      this.setDs(await this.api('/api/datasets/upload', { method: 'POST', body: fd }));
+    },
+    async ask() {
+      this.askResult = await this.api(`/api/datasets/${this.ds.id}/ask`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: this.question }) });
+    },
+    async loadTrend() {
+      this.trend = await this.api(`/api/datasets/${this.ds.id}/trend`);
+      this.$nextTick(() => this.drawLine(this.$refs.trendCanvas,
+        this.trend.monthly.map(m => m.value), this.trend.monthly.map(m => m.month)));
+    },
+    async loadForecast() { this.forecast = await this.api(`/api/datasets/${this.ds.id}/forecast`); },
+    async loadDescribe() { this.desc = await this.api(`/api/datasets/${this.ds.id}/describe`); },
+    async loadSegments() {
+      this.segments = await this.api(`/api/datasets/${this.ds.id}/segments`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    },
+    async loadAnomalies() {
+      this.anomalies = await this.api(`/api/datasets/${this.ds.id}/anomalies`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ column: this.anomCol, method: this.anomMethod }) });
+    },
+    drawLine(canvas, values, labels) {
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width = canvas.offsetWidth * 2, H = canvas.height = 440;
+      const max = Math.max(...values) * 1.1, pad = 60;
+      ctx.strokeStyle = '#cbd5e1'; ctx.beginPath();
+      ctx.moveTo(pad, 20); ctx.lineTo(pad, H - pad); ctx.lineTo(W - 20, H - pad); ctx.stroke();
+      ctx.strokeStyle = '#1f4e79'; ctx.lineWidth = 3; ctx.beginPath();
+      values.forEach((v, i) => {
+        const x = pad + i * (W - pad - 30) / (values.length - 1);
+        const y = H - pad - v / max * (H - pad - 40);
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+      ctx.fillStyle = '#64748b'; ctx.font = '22px sans-serif';
+      labels.forEach((l, i) => { if (i % 3 === 0)
+        ctx.fillText(l, pad + i * (W - pad - 30) / (values.length - 1) - 30, H - 18); });
+    }
+  },
+  async mounted() { this.samples = await this.api('/api/samples'); }
+}).mount('#app');
+</script>
+</body>
+</html>
